@@ -1,0 +1,85 @@
+"""Opt-in observation of register requests, without retaining private payloads."""
+
+from __future__ import annotations
+
+import json
+from urllib.parse import parse_qs
+
+from .register_audit import discover_assemblies, observe_response
+
+DATA_URL = "https://pnd.cezdistribuce.cz/cezpnd2/external/data"
+
+
+def request_assembly(url, method, body, meter):
+    """Recognize only requests for the selected meter at the known endpoint."""
+    if url != DATA_URL or method != "POST" or not isinstance(body, str):
+        return None
+    try:
+        try:
+            fields = json.loads(body)
+        except ValueError:
+            fields = {
+                key: values[0]
+                for key, values in parse_qs(
+                    body, keep_blank_values=True, max_num_fields=32
+                ).items()
+                if len(values) == 1
+            }
+        if not isinstance(fields, dict):
+            return None
+        if str(fields.get("electrometerId")) != str(meter):
+            return None
+        value = fields.get("idAssembly")
+        if type(value) is int:
+            return value
+        if isinstance(value, str) and value.lstrip("-").isdigit():
+            return int(value)
+    except (ValueError, TypeError):
+        return None
+    return None
+
+
+async def observe_browser_response(response, meter):
+    """Return sanitized metadata from an existing browser response or None.
+
+    No network request, login, storage or raw HTTP logging is performed here.
+    Browser or response failures are treated as unknown, not as empty data.
+    """
+    try:
+        if response.status != 200 or response.url != DATA_URL:
+            return None
+        request = response.request
+        assembly_id = request_assembly(
+            request.url, request.method, request.post_data, meter
+        )
+        if assembly_id is None:
+            return None
+        payload = await response.json()
+        if not isinstance(payload, dict):
+            return None
+        return observe_response(assembly_id, payload, meter)
+    except Exception:
+        return None
+
+
+class RegisterDiscovery:
+    """Collect only a per-meter catalog, in memory, from observed responses."""
+
+    def __init__(self, meter):
+        self._meter = meter
+        self._catalog = {}
+
+    async def observe(self, response):
+        item = await observe_browser_response(response, self._meter)
+        if item is None:
+            return
+        current = discover_assemblies([item])
+        for assembly_id, value in current.items():
+            previous = self._catalog.setdefault(
+                assembly_id, {"register_columns": False, "has_data": False}
+            )
+            previous["register_columns"] |= value["register_columns"]
+            previous["has_data"] |= value["has_data"]
+
+    def catalog(self):
+        return {key: value.copy() for key, value in self._catalog.items()}
