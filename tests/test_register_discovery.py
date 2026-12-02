@@ -121,3 +121,15 @@ def test_capture_detaches_on_failure():
     with pytest.raises(RuntimeError):
         asyncio.run(capture_catalog(context, METER, interact))
     assert context.listener is None
+
+
+def test_capture_rejects_overflow():
+    context = Context()
+
+    async def interact():
+        for _ in range(33):
+            context.listener(Response())
+
+    with pytest.raises(RuntimeError, match="Incomplete register observation"):
+        asyncio.run(capture_catalog(context, METER, interact))
+    assert context.listener is None
