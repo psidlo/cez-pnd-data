@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qs
 
 from .register_audit import discover_assemblies, observe_response
@@ -83,3 +85,36 @@ class RegisterDiscovery:
 
     def catalog(self):
         return {key: value.copy() for key, value in self._catalog.items()}
+
+
+async def capture_catalog(
+    context: Any, meter: str, interact: Callable[[], Awaitable[None]]
+) -> dict:
+    """Observe responses during an explicitly bounded local interaction.
+
+    Attach only to the caller's context. Remove the listener and await
+    pending observations before returning. No authentication or navigation.
+    """
+    discovery = RegisterDiscovery(meter)
+    pending: set[asyncio.Task] = set()
+
+    def listener(response: Any) -> None:
+        if response.url != DATA_URL or response.status != 200:
+            return
+        if len(pending) >= 32:
+            return
+        task = asyncio.create_task(discovery.observe(response))
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+
+    context.on("response", listener)
+    try:
+        await interact()
+    finally:
+        context.remove_listener("response", listener)
+        if pending:
+            done, unfinished = await asyncio.wait(list(pending), timeout=10)
+            for task in unfinished:
+                task.cancel()
+            await asyncio.gather(*done, *unfinished, return_exceptions=True)
+    return discovery.catalog()
