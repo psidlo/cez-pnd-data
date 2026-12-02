@@ -1,0 +1,30 @@
+name: Register audit offline tests
+
+on:
+  push:
+    branches:
+      - feat/pnd-register-reconciliation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  register-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install offline test dependencies
+        run: python -m pip install pytest pytest-socket
+      - name: Run register regression tests without network sockets
+        run: python -m pytest -o addopts="" --disable-socket --allow-unix-socket tests/test_register_audit.py tests/test_register_discovery.py tests/test_audit_registers_cli.py
