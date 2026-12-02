@@ -74,6 +74,12 @@ def run(config_path: Path):
     config = read_json(config_path)
     zone = config["timezone"]
     tariff = tariff_calendar(config["calendar"], zone)
+    period = config.get("required_period")
+    if period is not None:
+        period = (
+            datetime.fromisoformat(period["start"]),
+            datetime.fromisoformat(period["end"]),
+        )
     payloads = [
         read_json(config_path.parent / name)
         for name in config.get("register_files", [])
@@ -85,6 +91,7 @@ def run(config_path: Path):
         zone,
         extra_payloads=payloads,
         tolerance=config.get("tolerance_kwh", "0.02"),
+        required_period=period,
     )
 
 
