@@ -41,10 +41,11 @@ def request_assembly(url, method, body, meter):
     return None
 
 
-async def observe_browser_response(response, meter):
+async def observe_browser_response(response, meter, on_register_payload=None):
     """Return sanitized metadata from an existing browser response or None.
 
     No network request, login, storage or raw HTTP logging is performed here.
+    An explicitly supplied local callback receives verified register payloads.
     Browser or response failures are treated as unknown, not as empty data.
     """
     try:
@@ -59,20 +60,28 @@ async def observe_browser_response(response, meter):
         payload = await response.json()
         if not isinstance(payload, dict):
             return None
-        return observe_response(assembly_id, payload, meter)
+        observation = observe_response(assembly_id, payload, meter)
     except Exception:
         return None
+    if on_register_payload is not None and discover_assemblies([observation])[
+        assembly_id
+    ]["register_columns"]:
+        on_register_payload(payload)
+    return observation
 
 
 class RegisterDiscovery:
     """Collect only a per-meter catalog, in memory, from observed responses."""
 
-    def __init__(self, meter):
+    def __init__(self, meter, on_register_payload=None):
         self._meter = meter
+        self._on_register_payload = on_register_payload
         self._catalog = {}
 
     async def observe(self, response):
-        item = await observe_browser_response(response, self._meter)
+        item = await observe_browser_response(
+            response, self._meter, self._on_register_payload
+        )
         if item is None:
             return
         current = discover_assemblies([item])
@@ -88,16 +97,26 @@ class RegisterDiscovery:
 
 
 async def capture_catalog(
-    context: Any, meter: str, interact: Callable[[], Awaitable[None]]
+    context: Any,
+    meter: str,
+    interact: Callable[[], Awaitable[None]],
+    on_register_payload: Callable[[dict], None] | None = None,
 ) -> dict:
     """Observe responses during an explicitly bounded local interaction.
 
     Attach only to the caller's context. Remove the listener and await
     pending observations before returning. No authentication or navigation.
     """
-    discovery = RegisterDiscovery(meter)
+    discovery = RegisterDiscovery(meter, on_register_payload)
     pending: set[asyncio.Task] = set()
     overflow = False
+    failed = False
+
+    def finished(task: asyncio.Task) -> None:
+        nonlocal failed
+        pending.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            failed = True
 
     def listener(response: Any) -> None:
         nonlocal overflow
@@ -108,7 +127,7 @@ async def capture_catalog(
             return
         task = asyncio.create_task(discovery.observe(response))
         pending.add(task)
-        task.add_done_callback(pending.discard)
+        task.add_done_callback(finished)
 
     context.on("response", listener)
     try:
@@ -119,9 +138,13 @@ async def capture_catalog(
             done, unfinished = await asyncio.wait(list(pending), timeout=10)
             for task in unfinished:
                 task.cancel()
-            await asyncio.gather(*done, *unfinished, return_exceptions=True)
+            outcomes = await asyncio.gather(
+                *done, *unfinished, return_exceptions=True
+            )
+            if any(isinstance(value, BaseException) for value in outcomes):
+                failed = True
             if unfinished:
                 overflow = True
-    if overflow:
+    if overflow or failed:
         raise RuntimeError("Incomplete register observation; repeat interaction")
     return discovery.catalog()
