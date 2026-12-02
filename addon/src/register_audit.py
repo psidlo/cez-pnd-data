@@ -226,9 +226,19 @@ def audit_periods(registers, readings, tariff_at, tolerance=Decimal("0.02")):
 
 
 def audit_archive(
-    db_path, meter, tariff_at, timezone_name, extra_payloads=(), tolerance="0.02"
+    db_path,
+    meter,
+    tariff_at,
+    timezone_name,
+    extra_payloads=(),
+    tolerance="0.02",
+    required_period=None,
 ):
-    """Read an existing archive without migrations, writes, or HA integration."""
+    """Read an existing archive without migrations, writes, or HA integration.
+
+    If required_period is provided, both exact cumulative boundaries must
+    exist. Older successful audits must not mask missing requested evidence.
+    """
     zone = ZoneInfo(timezone_name)
     uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
@@ -244,6 +254,27 @@ def audit_archive(
         ]
         payloads.extend(extra_payloads)
         registers = snapshots(payloads, meter, zone)
+        if required_period is not None:
+            first, last = required_period
+            if any(
+                value.tzinfo is None or value.utcoffset() is None
+                for value in (first, last)
+            ):
+                raise ValueError("Required boundaries must be timezone aware")
+            first, last = first.astimezone(UTC), last.astimezone(UTC)
+            if first >= last or any(
+                value.minute % 15 or value.second or value.microsecond
+                for value in (first, last)
+            ):
+                raise ValueError("Invalid required period")
+            registers = [item for item in registers if first <= item.end <= last]
+            boundaries = {item.end for item in registers}
+            if first not in boundaries or last not in boundaries:
+                return {
+                    "status": "INSUFFICIENT_REGISTERS",
+                    "snapshot_count": len(registers),
+                    "periods": [],
+                }
         readings = {}
         invalid = set()
         for end, occurrence, quality, count, kw in connection.execute(
