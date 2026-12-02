@@ -37,7 +37,9 @@ def discover_assemblies(observations):
         record = result.setdefault(
             assembly_id, {"register_columns": False, "has_data": False}
         )
-        record["register_columns"] |= REQUIRED_COLUMNS <= set(item["columns"])
+        record["register_columns"] |= (
+            item["has_data"] and REQUIRED_COLUMNS <= set(item["columns"])
+        )
         record["has_data"] |= item["has_data"]
     return result
 
@@ -50,6 +52,8 @@ async def request_registers(fetch, catalog, assembly_id, first, last):
     """
     if type(assembly_id) is not int or assembly_id not in catalog:
         raise ValueError("Assembly was not observed")
+    if not catalog[assembly_id]["register_columns"]:
+        raise ValueError("Assembly has no verified register columns")
     start = date.fromisoformat(first)
     end = date.fromisoformat(last)
     if not 0 <= (end - start).days <= 62:
@@ -133,6 +137,8 @@ def audit_periods(registers, readings, tariff_at, tolerance=Decimal("0.02")):
     Missing/invalid readings must be absent, not zero-filled.
     """
     tolerance = energy(tolerance)
+    if any(s.end.tzinfo is None or s.end.utcoffset() is None for s in registers):
+        raise ValueError("Register boundaries must be timezone aware")
     report = []
     for left, right in zip(registers, registers[1:]):
         row = {"start": left.end.isoformat(), "end": right.end.isoformat()}
@@ -187,6 +193,7 @@ def audit_archive(
     uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         connection.execute("PRAGMA query_only=ON")
+        connection.execute("BEGIN")
         payloads = [
             json.loads(row[0])
             for row in connection.execute(
@@ -204,14 +211,20 @@ def audit_archive(
             "FROM pnd_combined_15m WHERE meter_id=?",
             (meter,),
         ):
-            start = quarter_start(end, occurrence, zone)
+            try:
+                start = quarter_start(end, occurrence, zone)
+            except (TypeError, ValueError):
+                continue
             if start in readings or start in invalid:
                 readings.pop(start, None)
                 invalid.add(start)
             elif quality != "OK" or count != 1 or kw is None:
                 invalid.add(start)
             else:
-                readings[start] = energy(kw) / 4
+                try:
+                    readings[start] = energy(kw) / 4
+                except (ArithmeticError, ValueError):
+                    invalid.add(start)
     periods = audit_periods(registers, readings, tariff_at, energy(tolerance))
     if not periods:
         status = "INSUFFICIENT_REGISTERS"
