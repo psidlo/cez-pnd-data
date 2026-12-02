@@ -97,11 +97,14 @@ async def capture_catalog(
     """
     discovery = RegisterDiscovery(meter)
     pending: set[asyncio.Task] = set()
+    overflow = False
 
     def listener(response: Any) -> None:
+        nonlocal overflow
         if response.url != DATA_URL or response.status != 200:
             return
         if len(pending) >= 32:
+            overflow = True
             return
         task = asyncio.create_task(discovery.observe(response))
         pending.add(task)
@@ -117,4 +120,8 @@ async def capture_catalog(
             for task in unfinished:
                 task.cancel()
             await asyncio.gather(*done, *unfinished, return_exceptions=True)
+            if unfinished:
+                overflow = True
+    if overflow:
+        raise RuntimeError("Incomplete register observation; repeat interaction")
     return discovery.catalog()
