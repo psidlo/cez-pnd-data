@@ -44,6 +44,46 @@ def discover_assemblies(observations):
     return result
 
 
+def observe_response(assembly_id, payload, meter):
+    """Normalize only known columns for the selected meter.
+
+    The result excludes values, dates, meter identifiers and arbitrary labels.
+    It can be consumed by discover_assemblies without retaining the response.
+    """
+    if type(assembly_id) is not int or type(payload.get("hasData")) is not bool:
+        raise ValueError("Invalid response metadata")
+    allowed = {"Datum": "Datum"}
+    allowed.update({f"{name}/{meter}": name for name in REQUIRED_COLUMNS - {"Datum"}})
+    columns = sorted(
+        {
+            allowed[column["name"]]
+            for column in payload.get("columns", [])
+            if isinstance(column, dict) and column.get("name") in allowed
+        }
+    )
+    return {
+        "assembly_id": assembly_id,
+        "columns": columns,
+        "has_data": payload["hasData"],
+    }
+
+
+def discover_archive(db_path, meter):
+    """Read actual assembly IDs and schemas from one meter's local archive."""
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as connection:
+        connection.execute("PRAGMA query_only=ON")
+        observations = (
+            observe_response(assembly_id, json.loads(payload), meter)
+            for assembly_id, payload in connection.execute(
+                "SELECT assembly_id, response_json FROM assembly_responses "
+                "WHERE meter_id=?",
+                (meter,),
+            )
+        )
+        return discover_assemblies(observations)
+
+
 async def request_registers(fetch, catalog, assembly_id, first, last):
     """Delegate a bounded request to an existing, caller-owned PND session.
 
