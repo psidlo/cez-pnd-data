@@ -133,3 +133,35 @@ def test_capture_rejects_overflow():
     with pytest.raises(RuntimeError, match="Incomplete register observation"):
         asyncio.run(capture_catalog(context, METER, interact))
     assert context.listener is None
+
+
+def test_register_callback_is_opt_in_and_meter_specific():
+    collected = []
+
+    async def interact():
+        context.listener(Response())
+        context.listener(Response("OTHER"))
+        context.listener(Response(has_data=False))
+
+    context = Context()
+    result = asyncio.run(
+        capture_catalog(context, METER, interact, collected.append)
+    )
+    assert result == {-1: {"register_columns": True, "has_data": True}}
+    assert len(collected) == 1
+    assert context.listener is None
+
+
+def test_register_callback_failure_aborts_capture():
+    context = Context()
+
+    def fail(_):
+        raise ValueError("synthetic failure")
+
+    async def interact():
+        context.listener(Response())
+        await asyncio.sleep(0)
+
+    with pytest.raises(RuntimeError, match="Incomplete register observation"):
+        asyncio.run(capture_catalog(context, METER, interact, fail))
+    assert context.listener is None
