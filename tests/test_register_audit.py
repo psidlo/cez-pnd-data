@@ -14,7 +14,9 @@ from addon.src.register_audit import (
     Snapshot,
     audit_archive,
     audit_periods,
+    discover_archive,
     discover_assemblies,
+    observe_response,
     quarter_start,
     request_registers,
     snapshots,
@@ -176,3 +178,81 @@ def test_archive_read_only(tmp_path):
     assert audit_archive(db, "OTHER", lambda _: "NT", "UTC")["status"] == (
         "INSUFFICIENT_REGISTERS"
     )
+
+
+def test_observation_excludes_private_data_and_other_meter():
+    meter = "SYNTHETIC"
+    payload = {
+        "hasData": True,
+        "columns": [
+            {"name": name, "id": str(i)}
+            for i, name in enumerate(
+                [
+                    "Datum",
+                    f"+E/{meter}",
+                    f"+E_NT/{meter}",
+                    f"+E_VT/{meter}",
+                    "+E_NT/OTHER",
+                    "PRIVATE_LABEL",
+                ]
+            )
+        ],
+        "values": [{"0": {"v": "PRIVATE_VALUE"}}],
+    }
+    observed = observe_response(-1, payload, meter)
+    assert observed == {
+        "assembly_id": -1,
+        "columns": ["+E", "+E_NT", "+E_VT", "Datum"],
+        "has_data": True,
+    }
+    assert meter not in json.dumps(observed)
+    assert "PRIVATE" not in json.dumps(observed)
+    assert not discover_assemblies([observe_response(-1, payload, "OTHER")])[-1][
+        "register_columns"
+    ]
+
+
+def test_discovery_does_not_combine_incomplete_evidence():
+    observations = [
+        {"assembly_id": -1, "columns": [], "has_data": True},
+        {
+            "assembly_id": -1,
+            "columns": ["Datum", "+E", "+E_NT", "+E_VT"],
+            "has_data": False,
+        },
+    ]
+    assert discover_assemblies(observations) == {
+        -1: {"register_columns": False, "has_data": True}
+    }
+
+
+def test_discover_archive_is_read_only_and_meter_specific(tmp_path):
+    db = tmp_path / "synthetic.sqlite"
+    with sqlite3.connect(db) as con:
+        con.execute(
+            "CREATE TABLE assembly_responses "
+            "(meter_id TEXT, assembly_id INTEGER, response_json TEXT)"
+        )
+        for meter, has_data in [("SYNTHETIC_A", True), ("SYNTHETIC_B", False)]:
+            payload = {
+                "hasData": has_data,
+                "columns": [
+                    {"name": name}
+                    for name in [
+                        "Datum", f"+E/{meter}", f"+E_NT/{meter}", f"+E_VT/{meter}"
+                    ]
+                ],
+            }
+            con.execute(
+                "INSERT INTO assembly_responses VALUES (?, ?, ?)",
+                (meter, -1, json.dumps(payload)),
+            )
+    original = db.read_bytes()
+    assert discover_archive(db, "SYNTHETIC_A") == {
+        -1: {"register_columns": True, "has_data": True}
+    }
+    assert discover_archive(db, "SYNTHETIC_B") == {
+        -1: {"register_columns": False, "has_data": False}
+    }
+    assert discover_archive(db, "UNKNOWN") == {}
+    assert db.read_bytes() == original
