@@ -16,6 +16,7 @@ options:
   electrometer_id: ""
   ean: ""
   electrometers: "[]"
+  register_audit_config: ""
   archive_enabled: false
   archive_start_date: ""
   archive_days_per_cycle: 1
@@ -32,6 +33,7 @@ schema:
   electrometer_id: str?
   ean: str?
   electrometers: str?
+  register_audit_config: str?
   archive_enabled: bool
   archive_start_date: str?
   archive_days_per_cycle: int(1,62)

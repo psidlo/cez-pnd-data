@@ -8,6 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from itertools import chain
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -37,8 +38,8 @@ def discover_assemblies(observations):
         record = result.setdefault(
             assembly_id, {"register_columns": False, "has_data": False}
         )
-        record["register_columns"] |= (
-            item["has_data"] and REQUIRED_COLUMNS <= set(item["columns"])
+        record["register_columns"] |= item["has_data"] and REQUIRED_COLUMNS <= set(
+            item["columns"]
         )
         record["has_data"] |= item["has_data"]
     return result
@@ -124,7 +125,7 @@ def register_end(value, zone):
     return stamp.replace(tzinfo=zone).astimezone(UTC)
 
 
-def snapshots(payloads, meter, zone):
+def snapshots(payloads, meter, zone, period=None):
     """Accept only known cumulative columns and verified quality."""
     result = {}
     for payload in payloads:
@@ -146,6 +147,8 @@ def snapshots(payloads, meter, zone):
                     energy(total["v"]),
                 )
             except (KeyError, TypeError, ValueError, ArithmeticError):
+                continue
+            if period is not None and not period[0] <= value.end <= period[1]:
                 continue
             if value.end in result and result[value.end] != value:
                 raise ValueError("Conflicting register snapshots")
@@ -240,36 +243,36 @@ def audit_archive(
     exist. Older successful audits must not mask missing requested evidence.
     """
     zone = ZoneInfo(timezone_name)
+    if required_period is not None:
+        first, last = required_period
+        if first.utcoffset() is None or last.utcoffset() is None:
+            raise ValueError("Required boundaries must be timezone aware")
+        first, last = first.astimezone(UTC), last.astimezone(UTC)
+        if first >= last or any(
+            value.minute % 15 or value.second or value.microsecond
+            for value in (first, last)
+        ):
+            raise ValueError("Invalid required period")
+        required_period = first, last
+
     uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as connection:
         connection.execute("PRAGMA query_only=ON")
         connection.execute("BEGIN")
-        payloads = [
+        payloads = (
             json.loads(row[0])
             for row in connection.execute(
                 "SELECT response_json FROM assembly_responses "
                 "WHERE meter_id=? AND has_data=1",
                 (meter,),
             )
-        ]
-        payloads.extend(extra_payloads)
-        registers = snapshots(payloads, meter, zone)
+        )
+        registers = snapshots(
+            chain(payloads, extra_payloads), meter, zone, required_period
+        )
         if required_period is not None:
-            first, last = required_period
-            if any(
-                value.tzinfo is None or value.utcoffset() is None
-                for value in (first, last)
-            ):
-                raise ValueError("Required boundaries must be timezone aware")
-            first, last = first.astimezone(UTC), last.astimezone(UTC)
-            if first >= last or any(
-                value.minute % 15 or value.second or value.microsecond
-                for value in (first, last)
-            ):
-                raise ValueError("Invalid required period")
-            registers = [item for item in registers if first <= item.end <= last]
             boundaries = {item.end for item in registers}
-            if first not in boundaries or last not in boundaries:
+            if not boundaries.issuperset(required_period):
                 return {
                     "status": "INSUFFICIENT_REGISTERS",
                     "snapshot_count": len(registers),
@@ -286,6 +289,8 @@ def audit_archive(
                 start = quarter_start(end, occurrence, zone)
             except (TypeError, ValueError):
                 continue
+            if required_period is not None and not first <= start < last:
+                continue
             if start in readings or start in invalid:
                 readings.pop(start, None)
                 invalid.add(start)
@@ -301,6 +306,8 @@ def audit_archive(
         status = "INSUFFICIENT_REGISTERS"
     elif all(row["status"] == "OK" for row in periods):
         status = "OK"
+    elif all(row["status"] in {"OK", "INCOMPLETE_PROFILE"} for row in periods):
+        status = "INSUFFICIENT_PROFILE"
     else:
         status = "ATTENTION"
     return {"status": status, "snapshot_count": len(registers), "periods": periods}

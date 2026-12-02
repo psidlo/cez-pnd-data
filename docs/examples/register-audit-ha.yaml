@@ -1,0 +1,40 @@
+# Optional Home Assistant package for one locally configured register audit.
+mqtt:
+  sensor:
+    - name: PND Register Audit
+      unique_id: cez_pnd_register_audit
+      state_topic: cez_pnd/register_audit/state
+      expire_after: 93600
+
+automation:
+  - id: cez_pnd_register_audit_notification
+    alias: PND register audit notification
+    mode: queued
+    trigger:
+      - platform: state
+        entity_id: sensor.pnd_register_audit
+        to:
+          - ATTENTION
+          - INSUFFICIENT_REGISTERS
+          - INSUFFICIENT_PROFILE
+          - ERROR
+          - OK
+    action:
+      - choose:
+          - conditions: "{{ trigger.to_state.state == 'OK' }}"
+            sequence:
+              - service: persistent_notification.dismiss
+                data:
+                  notification_id: cez_pnd_register_audit
+        default:
+          - service: persistent_notification.create
+            data:
+              notification_id: cez_pnd_register_audit
+              title: PND register audit
+              message: >-
+                {{ {
+                  'ATTENTION': 'Review the meter register reconciliation.',
+                  'INSUFFICIENT_REGISTERS': 'Required boundary register readings are missing.',
+                  'INSUFFICIENT_PROFILE': 'The interval profile is incomplete.',
+                  'ERROR': 'The audit could not run. Check its local configuration and inputs.'
+                }[trigger.to_state.state] }}

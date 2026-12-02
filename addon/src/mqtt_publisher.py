@@ -401,6 +401,20 @@ class MqttPublisher:
 
     # ── State publishing ──────────────────────────────────────────
 
+    def publish_register_audit(self, status: str) -> None:
+        """Publish only a status code for one explicitly configured audit."""
+        if status not in {
+            "OK",
+            "ATTENTION",
+            "INSUFFICIENT_REGISTERS",
+            "INSUFFICIENT_PROFILE",
+            "ERROR",
+        }:
+            raise ValueError("Invalid register audit status")
+        self._client.publish(
+            "cez_pnd/register_audit/state", payload=status, qos=1, retain=False
+        )
+
     def publish_state(
         self,
         readings: Mapping[str, Any],

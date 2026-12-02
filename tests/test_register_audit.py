@@ -126,19 +126,18 @@ def test_bounded_request():
     assert len(calls) == 1
 
 
-def test_archive_read_only(tmp_path):
+@pytest.fixture
+def audit_database(tmp_path):
     db = tmp_path / "synthetic.sqlite"
     meter = "SYNTHETIC"
     con = sqlite3.connect(db)
-    con.executescript(
-        """
+    con.executescript("""
         CREATE TABLE assembly_responses
             (meter_id TEXT, has_data INTEGER, response_json TEXT);
         CREATE TABLE pnd_combined_15m
             (meter_id TEXT, end_local_iso TEXT, occurrence INTEGER,
              quality TEXT, measured_count INTEGER, import_kw REAL);
-        """
-    )
+        """)
     payload = {
         "hasData": True,
         "columns": [
@@ -164,13 +163,15 @@ def test_archive_read_only(tmp_path):
     start = datetime(2000, 1, 1)
     con.executemany(
         "INSERT INTO pnd_combined_15m VALUES (?,?,1,'OK',1,1)",
-        [
-            (meter, (start + (i + 1) * QUARTER).isoformat())
-            for i in range(96)
-        ],
+        [(meter, (start + (i + 1) * QUARTER).isoformat()) for i in range(96)],
     )
     con.commit()
     con.close()
+    return db, meter
+
+
+def test_archive_read_only(audit_database):
+    db, meter = audit_database
     original = db.read_bytes()
     report = audit_archive(db, meter, lambda _: "NT", "UTC")
     assert report["status"] == "OK"
@@ -178,6 +179,107 @@ def test_archive_read_only(tmp_path):
     assert audit_archive(db, "OTHER", lambda _: "NT", "UTC")["status"] == (
         "INSUFFICIENT_REGISTERS"
     )
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected", "count"),
+    [
+        ("2000-01-01T01:00+01:00", "2000-01-02T03:00+03:00", "OK", 2),
+        (
+            "2000-01-01T00:00+00:00",
+            "2000-01-03T00:00+00:00",
+            "INSUFFICIENT_REGISTERS",
+            2,
+        ),
+        (
+            "1999-12-31T00:00+00:00",
+            "2000-01-02T00:00+00:00",
+            "INSUFFICIENT_REGISTERS",
+            2,
+        ),
+        (
+            "2000-01-03T00:00+00:00",
+            "2000-01-04T00:00+00:00",
+            "INSUFFICIENT_REGISTERS",
+            0,
+        ),
+    ],
+)
+def test_required_period_exact_boundaries(audit_database, start, end, expected, count):
+    db, meter = audit_database
+    report = audit_archive(
+        db,
+        meter,
+        lambda _: "NT",
+        "UTC",
+        required_period=(datetime.fromisoformat(start), datetime.fromisoformat(end)),
+    )
+    assert report["status"] == expected
+    assert report["snapshot_count"] == count
+    assert [row["status"] for row in report["periods"]] == (
+        ["OK"] if expected == "OK" else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2000-01-01T00:00", "2000-01-02T00:00+00:00"),
+        ("2000-01-01T00:00+00:00", "2000-01-01T00:00+00:00"),
+        ("2000-01-02T00:00+00:00", "2000-01-01T00:00+00:00"),
+        ("2000-01-01T00:01+00:00", "2000-01-02T00:00+00:00"),
+    ],
+)
+def test_invalid_required_period_precedes_archive_access(tmp_path, start, end):
+    with pytest.raises(ValueError, match="boundaries|period"):
+        audit_archive(
+            tmp_path / "absent.sqlite",
+            "SYNTHETIC",
+            lambda _: "NT",
+            "UTC",
+            required_period=(
+                datetime.fromisoformat(start),
+                datetime.fromisoformat(end),
+            ),
+        )
+
+
+def test_required_period_ignores_outside_conflict(audit_database):
+    db, meter = audit_database
+    with sqlite3.connect(db) as con:
+        payload = json.loads(
+            con.execute("SELECT response_json FROM assembly_responses").fetchone()[0]
+        )
+    earlier = dict(payload["values"][0])
+    earlier["0"] = {"v": "31.12.1999 00:00"}
+    conflicting = dict(earlier, **{"1": {"v": "7", "s": 32}})
+    outside = dict(payload, values=[earlier, conflicting])
+    assert (
+        audit_archive(
+            db,
+            meter,
+            lambda _: "NT",
+            "UTC",
+            extra_payloads=[outside],
+            required_period=(
+                datetime(2000, 1, 1, tzinfo=timezone.utc),
+                datetime(2000, 1, 2, tzinfo=timezone.utc),
+            ),
+        )["status"]
+        == "OK"
+    )
+
+
+def test_incomplete_profile_is_insufficient_data(audit_database):
+    db, meter = audit_database
+    with sqlite3.connect(db) as con:
+        con.execute(
+            "DELETE FROM pnd_combined_15m WHERE end_local_iso = ?",
+            ("2000-01-01T00:15:00",),
+        )
+    report = audit_archive(db, meter, lambda _: "NT", "UTC")
+    assert report["status"] == "INSUFFICIENT_PROFILE"
+    assert report["periods"][0]["missing"] == 1
 
 
 def test_observation_excludes_private_data_and_other_meter():
@@ -239,7 +341,10 @@ def test_discover_archive_is_read_only_and_meter_specific(tmp_path):
                 "columns": [
                     {"name": name}
                     for name in [
-                        "Datum", f"+E/{meter}", f"+E_NT/{meter}", f"+E_VT/{meter}"
+                        "Datum",
+                        f"+E/{meter}",
+                        f"+E_NT/{meter}",
+                        f"+E_VT/{meter}",
                     ]
                 ],
             }

@@ -34,6 +34,7 @@ from .pnd_response_safety import (
     safe_content_kind,
     safe_html_category,
 )
+from .register_audit_runtime import RegisterAuditCycle
 from .session_manager import CredentialsProvider, SessionStore
 
 PND_DATA_URL = "https://pnd.cezdistribuce.cz/cezpnd2/external/data"
@@ -676,6 +677,13 @@ async def main():
         electrometers=config["cez"]["electrometers"],
     )
 
+    audit_config_path = os.environ.get("CEZ_REGISTER_AUDIT_CONFIG", "").strip()
+    register_audit = (
+        RegisterAuditCycle(audit_config_path, mqtt_publisher.publish_register_audit)
+        if audit_config_path
+        else None
+    )
+
     # Create orchestrator configuration
     orchestrator_config = OrchestratorConfig(
         electrometers=config["cez"]["electrometers"],
@@ -703,6 +711,7 @@ async def main():
             fetcher=pnd_fetcher,
             mqtt_publisher=mqtt_publisher,
             hdo_fetcher=hdo_fetcher,
+            register_audit_tick=register_audit.tick if register_audit else None,
             archive_hook=(
                 (
                     lambda cookies, _mqtt_meters: archive_cycle.run(

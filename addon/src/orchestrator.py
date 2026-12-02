@@ -109,6 +109,7 @@ class Orchestrator:
         mqtt_publisher: Any,
         hdo_fetcher: HdoFetcherCallable | None = None,
         archive_hook: Callable[[list[dict], list[dict]], Awaitable[None]] | None = None,
+        register_audit_tick: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._config = config
         self._auth = auth_client
@@ -116,6 +117,7 @@ class Orchestrator:
         self._hdo_fetcher = hdo_fetcher
         self._mqtt = mqtt_publisher
         self._archive_hook = archive_hook
+        self._register_audit_tick = register_audit_tick
 
     async def run_loop(self) -> None:
         """Starts polling loop. Runs until cancelled."""
@@ -130,6 +132,8 @@ class Orchestrator:
 
         while True:
             await self.run_once()
+            if self._register_audit_tick is not None:
+                await self._register_audit_tick()
             fetcher = getattr(self._fetcher, "__self__", None)
             cooldown = getattr(fetcher, "cooldown_seconds_remaining", 0.0)
             wait_seconds = max(self._config.poll_interval_seconds, cooldown)
