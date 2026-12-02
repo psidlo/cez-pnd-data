@@ -2,16 +2,21 @@
 
 import asyncio
 import json
+import stat
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from addon.src.register_audit import snapshots
 from addon.src.register_discovery import (
     DATA_URL,
     capture_catalog,
     observe_browser_response,
     request_assembly,
 )
+
+from scripts import discover_register_catalog as cli
 
 METER = "SYNTHETIC"
 
@@ -165,3 +170,91 @@ def test_register_callback_failure_aborts_capture():
     with pytest.raises(RuntimeError, match="Incomplete register observation"):
         asyncio.run(capture_catalog(context, METER, interact, fail))
     assert context.listener is None
+
+
+def register_payload(nt="2"):
+    return {
+        "hasData": True,
+        "columns": [
+            {"id": str(index), "name": name}
+            for index, name in enumerate(
+                ["Datum", f"+E_NT/{METER}", f"+E_VT/{METER}", f"+E/{METER}"]
+            )
+        ],
+        "values": [
+            {
+                "0": {"v": "31.01.2000 23:59"},
+                "1": {"v": nt, "s": 32},
+                "2": {"v": "3", "s": 32},
+                "3": {"v": "5", "s": 32},
+                "4": {"v": "PRIVATE_VALUE"},
+            }
+        ],
+        "extra": "PRIVATE_METADATA",
+    }
+
+
+def test_export_roundtrip_and_file_permissions(tmp_path):
+    records = cli.RegisterExport(METER, "UTC")
+    records.observe(register_payload())
+    target = tmp_path / "synthetic.json"
+    cli.write_export(target, records)
+    raw = target.read_text(encoding="utf-8")
+    assert "PRIVATE" not in raw
+    restored = snapshots([json.loads(raw)], METER, ZoneInfo("UTC"))
+    assert restored == list(records.records.values())
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    with pytest.raises(FileExistsError):
+        cli.write_export(target, records)
+    assert target.read_text(encoding="utf-8") == raw
+
+
+def test_export_rejects_repository_and_symlink(tmp_path, monkeypatch):
+    repository = tmp_path / "repository"
+    scripts = repository / "scripts"
+    scripts.mkdir(parents=True)
+    monkeypatch.setattr(cli, "__file__", str(scripts / "tool.py"))
+    with pytest.raises(ValueError, match="outside"):
+        cli.export_path(repository / "synthetic.json")
+    alias = tmp_path / "alias"
+    alias.symlink_to(repository, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside"):
+        cli.export_path(alias / "synthetic.json")
+    target = tmp_path / "link.json"
+    target.symlink_to(tmp_path / "nonexistent.json")
+    with pytest.raises(FileExistsError):
+        cli.export_path(target)
+
+
+def test_empty_export_creates_no_file(tmp_path):
+    records = cli.RegisterExport(METER, "UTC")
+    payload = register_payload()
+    payload["values"][0]["1"]["s"] = 8
+    records.observe(payload)
+    target = tmp_path / "synthetic.json"
+    with pytest.raises(ValueError, match="No valid"):
+        cli.write_export(target, records)
+    assert not target.exists()
+
+
+def test_export_rejects_conflicting_snapshots():
+    records = cli.RegisterExport(METER, "UTC")
+    records.observe(register_payload())
+    records.observe(register_payload())
+    assert len(records.records) == 1
+    with pytest.raises(ValueError, match="Conflicting"):
+        records.observe(register_payload(nt="4"))
+
+
+def test_cli_default_never_collects_register_values(monkeypatch, capsys):
+    async def collect(meter, records):
+        assert meter == METER
+        assert records is None
+        return {-1: {"register_columns": True, "has_data": True}}
+
+    monkeypatch.setattr(cli, "getpass", lambda _: METER)
+    monkeypatch.setattr(cli, "collect", collect)
+    assert cli.main([]) == 0
+    output = capsys.readouterr().out
+    assert METER not in output
+    assert "exported_snapshot_count" not in json.loads(output)
