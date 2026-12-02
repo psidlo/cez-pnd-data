@@ -28,6 +28,25 @@ tolerance is configurable and is not a billing standard. Missing coverage,
 counter resets, inconsistent registers and insufficient snapshots must not
 be interpreted as zero consumption or successful reconciliation.
 
+## Interactive local discovery
+
+With Playwright and its Chromium browser installed, run from the repository root:
+
+```sh
+python -m scripts.discover_register_catalog
+```
+
+Enter the selected meter identifier at the hidden local prompt. Log in
+manually in the opened browser, select the meter, then confirm in the terminal.
+During the second prompt, open the relevant daily and monthly register views,
+request their data through the normal UI, and wait for their responses before
+confirming again.
+
+The tool returns only observed assembly IDs and boolean schema/data flags.
+No browser capture, credentials, meter identifiers or measured values are
+written by the tool. A missing assembly or an empty catalog does not prove
+that the server does not offer registers. Keep the output local.
+
 ## Privacy and validation
 
 Keep real identifiers, consumption, tariff calendars, authentication material,
@@ -43,5 +62,5 @@ verification of final billing data. No automatic tariff correction is allowed.
 Run targeted offline tests with:
 
 ```sh
-pytest --no-cov tests/test_register_audit.py
+pytest --no-cov tests/test_register_audit.py tests/test_register_discovery.py
 ```
